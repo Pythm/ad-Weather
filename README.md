@@ -27,7 +27,7 @@ This app is designed for use with:
 1. **Clone the repository** into your AppDaemon `apps` directory:
 
    ```bash
-   git clone https://github.com/Pythm/ad-Weather.git /path/to/appdaemon/apps/
+   git clone https://github.com/Pythm/ad-Weather.git /path/to/appdaemon/apps/Weather
    ```  
 
 2. **Add to your AppDaemon configuration** (`apps.yaml` or `apps.toml`)
@@ -57,7 +57,7 @@ This app acts as a **"helper"** to other apps by listening to weather sensor upd
 
 To listen for weather updates in your AppDaemon app:  
 ```python
-self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE')
+self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE', namespace=self.HASS_namespace)
 ```  
 ---
 
@@ -101,7 +101,7 @@ Fired on the `HASS_namespace` when the data changed, at most once every 3 minute
 **`None` means the value is not available** (no sensor and no weather entity provides it), it does not mean zero. Apps listening to the event must handle `None`.
 
 ```python
-def weather_event(self, event_name, data, **kwargs):
+def weather_event(self, event_name, data, kwargs):
     if data.get('temp') is not None:
         ...
 ```
@@ -149,7 +149,7 @@ Nothing to change in your configuration. Behaviour that is different:
 ---
 
 ## 📌 License  
-[MIT License](https://github.com/Pythm/ad-Weather/blob/main/LICENSE)  
+[MIT License](https://github.com/Pythm/ad-Weather/blob/master/LICENSE)  
 
 ---
 

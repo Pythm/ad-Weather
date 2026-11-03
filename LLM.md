@@ -77,7 +77,7 @@ Never decide this from the names or areas alone.
 ```python
 self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE', namespace=self.HASS_namespace)
 
-def weather_event(self, event_name, data, **kwargs):
+def weather_event(self, event_name, data, kwargs):
     temp = data.get('temp')
     if temp is None:
         return
