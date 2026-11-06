@@ -22,7 +22,7 @@ This app is designed for use with:
 ---
 
 ## 🛠️ Installation  
-> **Not in HACS.** Install by cloning the repository. Other apps (for example [Lightwand](https://github.com/Pythm/ad-Lightwand) and [ClimateCommander](https://github.com/Pythm/ad-ClimateCommander)) are separate repositories that listen to the event; they do not need `dependencies` in the YAML for that.
+> Install by cloning the repository. Other apps (for example [Lightwand](https://github.com/Pythm/ad-Lightwand) and [ClimateCommander](https://github.com/Pythm/ad-ClimateCommander)) are separate repositories that listen to the event; they do not need `dependencies` in the YAML for that.
 
 1. **Clone the repository** into your AppDaemon `apps` directory:
 
