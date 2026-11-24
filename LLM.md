@@ -22,6 +22,7 @@ weather:
   anemometer: sensor.xxx
   estimate_lux: false
   sun_entity: sun.sun
+  forecast_hours: 0                   # 1..48 adds the hourly forecast to the event, 0 = off
   HASS_namespace: default
   MQTT_namespace: mqtt
 ```
@@ -39,6 +40,7 @@ No key is required. An empty config works if a `weather.*` entity with a tempera
 | `OutLuxMQTT(_2)` | MQTT topic | JSON key `illuminance` (Zigbee) or `value` (Z-Wave), or a bare number. |
 | `rain_sensor` | `sensor.*` | State must be a number. A `binary_sensor` (`on`/`off`) does not work. |
 | `anemometer` | `sensor.*`, device_class `wind_speed` | Its `unit_of_measurement` decides the unit of the event. |
+| `forecast_hours` | a number, not an entity | `0` (off) to `48`. Uses the `weather` entity, which must support the hourly forecast type (Met.no does). |
 
 Several matches: ask the user. Never invent an id or a topic.
 
@@ -72,7 +74,7 @@ Never decide this from the names or areas alone.
 
 ## Event for other apps
 
-`WEATHER_CHANGE` on `HASS_namespace` with `temp`, `rain`, `wind`, `wind_unit`, `lux`, `cloud_cover`. Each value except `wind_unit` can be `None`:
+`WEATHER_CHANGE` on `HASS_namespace` with `temp`, `rain`, `wind`, `wind_unit`, `lux`, `cloud_cover`, `condition` and `forecast`. Each value except `wind_unit` and `forecast` can be `None`. `forecast` is a list (empty when off or unknown) of hourly items `{'time', 'temp', 'condition', 'cloud_cover', 'rain', 'wind'}`, see the README:
 
 ```python
 self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE', namespace=self.HASS_namespace)
@@ -87,4 +89,5 @@ def weather_event(self, event_name, data, kwargs):
 
 - Do not copy the sensors into Lightwand or ClimateCommander. Those apps get weather from this one. Add a lux sensor to a Lightwand room or to ClimateCommander only as an override for another side of the house, and never the same sensor that is already configured here.
 - Do not edit `weather.py` to change the min/max rule, the staleness times (`TEMP_STALE_MINUTES`, `LUX_STALE_MINUTES`) or the 3 minute event throttle unless the user asks.
+- Ask the user whether the hourly forecast should be enabled and for how many hours (suggest `forecast_hours: 6`). It needs a weather entity that supports hourly forecasts (Met.no does); otherwise leave it at `0`.
 - Check the log after a change: a line `Using weather entity ...` at startup, and no WARNING or ERROR from `weather`.

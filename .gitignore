@@ -202,3 +202,5 @@ Thumbs.db
 /.vscode
 .vscode/
 apps/.vscode/
+# Local scratch (tests, audit output)
+.claude/

@@ -6,10 +6,10 @@
     @Pythm / https://github.com/Pythm
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from appdaemon import adbase as ad
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import json
 import math
 
@@ -17,6 +17,15 @@ TEMP_STALE_MINUTES  = 20
 LUX_STALE_MINUTES   = 15
 EVENT_THROTTLE_MIN  = 3
 REFRESH_SECONDS     = 300
+
+    # Hourly forecast (optional, forecast_hours > 0)
+FORECAST_MAX_HOURS       = 48
+FORECAST_FIRST_SECONDS   = 10
+FORECAST_REFRESH_SECONDS = 1800
+FORECAST_KEEP_HOURS      = 3
+
+    # Weather conditions that mean rain or snow
+RAIN_CONDITIONS = ('snowy', 'rainy', 'rainy_snowy', 'pouring', 'lightning-rainy', 'snowy-rainy')
 
 # Wind speed units converted to m/s
 WIND_TO_MS = {
@@ -35,6 +44,11 @@ class Weather(ad.ADBase):
     def initialize(self):
 
         self.ADapi = self.get_ad_api()
+            # initialize can run again on the same object: stop the timers of the last run first
+        for handle_name in ('refresh_handle', 'forecast_handle', 'send_handle'):
+            self._cancel_timer(getattr(self, handle_name, None))
+        self.refresh_handle = None
+        self.forecast_handle = None
             # Namespaces
         self.HASS_namespace = self.args.get('HASS_namespace', 'default')
         self.MQTT_namespace = self.args.get('MQTT_namespace', 'mqtt')
@@ -54,7 +68,16 @@ class Weather(ad.ADBase):
         self.weather_sensor = self.args.get('weather', None)
         self.weather_values:dict = {
             'temp': None, 'rain': None, 'wind': None, 'wind_unit': None, 'cloud_cover': None,
+            'condition': None,
         }
+
+            # Hourly forecast from the weather entity, off when forecast_hours is 0
+        self.forecast_hours:int = self._read_forecast_hours(self.args.get('forecast_hours', 0))
+        self.forecast_entries:list = []     # [(datetime, item)] from the last good response, sorted
+        self.forecast_fetched = None        # Time of the last good response
+        self.forecast:list = []             # Items inside the forecast window, sent in the event
+        self.forecast_warned:bool = False
+        self.forecast_keys_logged:bool = False
 
             # Wind unit used in the event: unit of the anemometer if it has one, else km/h
         self.wind_unit:str = DEFAULT_WIND_UNIT
@@ -117,8 +140,20 @@ class Weather(ad.ADBase):
             # Weather entity
         self._setup_weather_entity()
 
+            # Hourly forecast: first read after 10 seconds, then every 30 minutes
+        if self.forecast_hours > 0:
+            if self.weather_sensor:
+                self.forecast_handle = self.ADapi.run_every(self._refresh_forecast,
+                    f'now+{FORECAST_FIRST_SECONDS}', FORECAST_REFRESH_SECONDS
+                )
+            else:
+                self.ADapi.log(
+                    "forecast_hours is set, but there is no weather entity. The event has no forecast.",
+                    level = 'WARNING'
+                )
+
             # Source ages and the estimate are re-evaluated even if no sensor reports
-        self.ADapi.run_every(self._refresh, 'now+60', REFRESH_SECONDS)
+        self.refresh_handle = self.ADapi.run_every(self._refresh, 'now+60', REFRESH_SECONDS)
 
 
     # ------------------------------------------------------------------ setup
@@ -126,6 +161,30 @@ class Weather(ad.ADBase):
     @staticmethod
     def _new_source() -> dict:
         return {'value': None, 'ts': None, 'entity': None}
+
+    def _cancel_timer(self, handle) -> None:
+        if handle is not None and self.ADapi.timer_running(handle):
+            self.ADapi.cancel_timer(handle)
+
+    def _read_forecast_hours(self, value) -> int:
+        """ forecast_hours is a whole number from 0 (off) to FORECAST_MAX_HOURS. """
+        try:
+            hours = int(value)
+        except (ValueError, TypeError):
+            self.ADapi.log(
+                f"forecast_hours must be a whole number from 0 to {FORECAST_MAX_HOURS}, got {value!r}. "
+                "The forecast is off.",
+                level = 'WARNING'
+            )
+            return 0
+        if not 0 <= hours <= FORECAST_MAX_HOURS:
+            clamped = min(max(hours, 0), FORECAST_MAX_HOURS)
+            self.ADapi.log(
+                f"forecast_hours must be from 0 to {FORECAST_MAX_HOURS}, got {hours}. Using {clamped}.",
+                level = 'WARNING'
+            )
+            return clamped
+        return hours
 
     def _setup_source(self, source, name, ha_entity, mqtt_topic, state_cb, mqtt_cb) -> None:
         """ Registers listeners for one Home Assistant sensor and/or one MQTT topic.
@@ -302,10 +361,12 @@ class Weather(ad.ADBase):
             return
         attributes = state.get('attributes') or {}
         condition = state.get('state')
-        if condition in ('unavailable', 'unknown', None):
-            self.weather_values.update(temp = None, rain = None, wind = None, cloud_cover = None)
+        if condition in ('unavailable', 'unknown', None) or not isinstance(condition, str):
+            self.weather_values.update(temp = None, rain = None, wind = None, cloud_cover = None, condition = None)
             return
 
+            # Unit of the forecast wind speeds as well
+        self.weather_values['wind_unit'] = attributes.get('wind_speed_unit')
         wind = self._to_float(attributes.get('wind_speed'))
         if wind is not None:
             wind = self._convert_wind(wind, attributes.get('wind_speed_unit'))
@@ -314,9 +375,10 @@ class Weather(ad.ADBase):
         self.weather_values.update(
             temp = self._to_float(attributes.get('temperature')),
             # The weather entity has no rain amount, only a condition
-            rain = 1.0 if condition in ('snowy', 'rainy', 'rainy_snowy', 'pouring', 'lightning-rainy', 'snowy-rainy') else 0.0,
+            rain = 1.0 if condition in RAIN_CONDITIONS else 0.0,
             wind = wind,
             cloud_cover = int(cloud) if cloud is not None else None,
+            condition = condition,
         )
 
     def _convert_wind(self, value, from_unit) -> float:
@@ -325,6 +387,134 @@ class Weather(ad.ADBase):
         if source_unit not in WIND_TO_MS:
             return value
         return value * WIND_TO_MS[source_unit] / WIND_TO_MS[self.wind_unit]
+
+    # --------------------------------------------------------------- forecast
+
+    def _refresh_forecast(self, **kwargs) -> None:
+        """ Reads the hourly forecast with weather.get_forecasts. When the call fails the last
+            good forecast is kept for FORECAST_KEEP_HOURS. One call, no retry. """
+        reason = None
+        res = None
+        try:
+            res = self.ADapi.call_service('weather/get_forecasts',
+                entity_id = self.weather_sensor,
+                type = 'hourly',
+                namespace = self.HASS_namespace,
+                return_response = True
+            )
+        except Exception as exc:  # Timeout, HA error or a missing service: keep the app running
+            reason = f"{exc.__class__.__name__}: {exc}"
+
+        entries = self._parse_forecast(res) if reason is None else []
+        if entries:
+            if not self.forecast_keys_logged:
+                self.forecast_keys_logged = True
+                keys = sorted(str(k) for k in res.keys()) if isinstance(res, dict) else res.__class__.__name__
+                self.ADapi.log(f"Forecast response top-level keys: {keys} ###", level = 'INFO')
+            self.forecast_entries = entries
+            self.forecast_fetched = self.ADapi.datetime(aware=True)
+            self.forecast_warned = False
+        elif not self.forecast_warned:
+            self.forecast_warned = True
+            self.ADapi.log(
+                f"Could not read the hourly forecast of {self.weather_sensor} ({reason or 'no forecast in the response'}). "
+                f"The last forecast is kept for up to {FORECAST_KEEP_HOURS} hours. "
+                "The weather integration must support the hourly forecast type.",
+                level = 'WARNING'
+            )
+
+        self.forecast = self._forecast_window()
+        self._publish()
+
+    def _parse_forecast(self, res) -> list:
+        """ Returns [(datetime, item)] sorted by time from a weather.get_forecasts response.
+            The data is accepted at res['result']['response'], res['response'] or res itself,
+            as {entity_id: {'forecast': [...]}}, {'forecast': [...]} or one single entity value.
+            Entries without a readable datetime are skipped, missing fields become None. """
+        response = res
+        if isinstance(res, dict):
+            if res.get('success') is False:
+                return []
+            result = res.get('result')
+            if isinstance(result, dict) and isinstance(result.get('response'), dict):
+                response = result['response']
+            elif isinstance(res.get('response'), dict):
+                response = res['response']
+        if not isinstance(response, dict):
+            return []
+
+        if self.weather_sensor in response:
+            value = response[self.weather_sensor]
+        elif 'forecast' in response:
+            value = response
+        elif len(response) == 1:
+            value = next(iter(response.values()))
+        else:
+            return []
+        if isinstance(value, dict):
+            value = value.get('forecast')
+        if not isinstance(value, list):
+            return []
+
+        tz = self.ADapi.datetime(aware=True).tzinfo
+        items:dict = {}
+        for entry in value:
+            if not isinstance(entry, dict):
+                continue
+            ts = self._parse_forecast_time(entry.get('datetime'), tz)
+            if ts is None or ts in items:
+                continue
+            condition = entry.get('condition')
+            if not isinstance(condition, str) or not condition:
+                condition = None
+            rain = self._to_float(entry.get('precipitation'))
+            if rain is None and condition is not None:
+                rain = 1.0 if condition in RAIN_CONDITIONS else 0.0
+            wind = self._to_float(entry.get('wind_speed'))
+            if wind is not None:
+                wind = self._convert_wind(wind, entry.get('wind_speed_unit') or self.weather_values['wind_unit'])
+            cloud = self._to_float(entry.get('cloud_coverage'))
+            items[ts] = {
+                'time': ts.isoformat(),
+                'temp': self._to_float(entry.get('temperature')),
+                'condition': condition,
+                'cloud_cover': int(cloud) if cloud is not None else None,
+                'rain': rain,
+                'wind': wind,
+            }
+        return sorted(items.items(), key = lambda kv: kv[0])
+
+    @staticmethod
+    def _parse_forecast_time(raw, tz):
+        """ ISO-8601 string (or datetime) to an aware datetime in the AppDaemon timezone.
+            A time without offset is taken as UTC, as Home Assistant uses UTC. """
+        if isinstance(raw, datetime):
+            ts = raw
+        elif isinstance(raw, str):
+            try:
+                ts = datetime.fromisoformat(raw.strip())
+            except ValueError:
+                return None
+        else:
+            return None
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo = timezone.utc)
+        return ts.astimezone(tz)
+
+    def _forecast_window(self) -> list:
+        """ Items from the hour that contains now up to now + forecast_hours, at most FORECAST_MAX_HOURS. """
+        now = self.ADapi.datetime(aware=True)
+        start = now.replace(minute = 0, second = 0, microsecond = 0)
+        end = now + timedelta(hours = self.forecast_hours)
+        return [item for ts, item in self.forecast_entries if start <= ts <= end][:FORECAST_MAX_HOURS]
+
+    def _forecast_for_event(self) -> list:
+        """ The forecast is dropped when the last good response is FORECAST_KEEP_HOURS old. """
+        if self.forecast_fetched is None:
+            return []
+        if self.ADapi.datetime(aware=True) - self.forecast_fetched >= timedelta(hours = FORECAST_KEEP_HOURS):
+            return []
+        return [dict(item) for item in self.forecast]
 
     # ------------------------------------------------------------ calculation
 
@@ -392,6 +582,8 @@ class Weather(ad.ADBase):
             'lux': lux,
             'cloud_cover': self.weather_values['cloud_cover'],
             'wind_unit': self.wind_unit,
+            'condition': self.weather_values['condition'],
+            'forecast': self._forecast_for_event(),
         }
 
     # ---------------------------------------------------------------- publish
@@ -405,7 +597,9 @@ class Weather(ad.ADBase):
         data = self._calculate()
         if data == self.last_sent:
             return
-        if self.last_sent is None and all(v is None for k, v in data.items() if k != 'wind_unit'):
+        if (self.last_sent is None and not data['forecast']
+            and all(v is None for k, v in data.items() if k not in ('wind_unit', 'forecast'))
+        ):
             return  # Nothing known yet
         if self.send_handle is not None and self.ADapi.timer_running(self.send_handle):
             return  # The pending timer calculates fresh data when it runs
