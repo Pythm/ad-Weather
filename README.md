@@ -80,7 +80,7 @@ self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE', namespace=self.HAS
 | `anemometer` | string | *None* | Wind speed sensor. Its `unit_of_measurement` sets the wind unit of the event. |
 | `estimate_lux` | bool | `false` | Estimate lux from sun elevation and cloud cover when **no** lux sensor is configured. A rough estimate. |
 | `sun_entity` | string | `sun.sun` | Sun entity used by `estimate_lux`. |
-| `forecast_hours` | int | `0` | Hours of hourly forecast in the event, `0` to `48`. `0` turns the forecast off. Needs a weather entity that supports the hourly forecast type, see [Hourly forecast](#-hourly-forecast-optional). |
+| `forecast_hours` | int | `6` | Hours of hourly forecast in the event, `0` to `48`. `0` turns the forecast off. Needs a weather entity that supports the hourly forecast type, see [Hourly forecast](#-hourly-forecast-optional). |
 | `HASS_namespace` | string | `"default"` | Home Assistant namespace. |
 | `MQTT_namespace` | string | `"mqtt"` | MQTT namespace. |
 
@@ -117,7 +117,7 @@ def weather_event(self, event_name, data, kwargs):
 
 ## 🌤️ Hourly forecast (optional)
 
-Set `forecast_hours` (for example `6`) to add the hourly forecast to the event. The app reads it from the weather entity with the Home Assistant action `weather.get_forecasts` (type `hourly`) 10 seconds after startup and then every 30 minutes.
+The hourly forecast is on by default (`forecast_hours: 6`). Set `forecast_hours: 0` to turn it off, or a larger number for a longer forecast. The app reads it from the weather entity with the Home Assistant action `weather.get_forecasts` (type `hourly`) 10 seconds after startup and then every 30 minutes.
 
 - The weather integration must support the **hourly** forecast type. [Met.no](https://www.home-assistant.io/integrations/met/) does. If it does not, a WARNING is logged once and the event has `forecast: []`.
 - If reading the forecast fails, the last forecast is kept for up to 3 hours and then dropped (`forecast: []`).
@@ -162,8 +162,8 @@ Each item in `forecast`:
 
 Nothing to change in your configuration. What is new:
 
-- The event has two new keys: `condition` (state of the weather entity) and `forecast` (a list, empty unless `forecast_hours` is set). All other keys are unchanged.
-- New optional key `forecast_hours` adds the hourly forecast, see [Hourly forecast](#-hourly-forecast-optional).
+- The event has two new keys: `condition` (state of the weather entity) and `forecast` (a list, empty when `forecast_hours` is `0`, no weather entity exists or no forecast could be read). All other keys are unchanged.
+- New optional key `forecast_hours` (default `6`, `0` = off) adds the hourly forecast, see [Hourly forecast](#-hourly-forecast-optional).
 - A change of the weather condition now also sends an event.
 
 ---

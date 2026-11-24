@@ -20,6 +20,7 @@ REFRESH_SECONDS     = 300
 
     # Hourly forecast (optional, forecast_hours > 0)
 FORECAST_MAX_HOURS       = 48
+FORECAST_DEFAULT_HOURS   = 6
 FORECAST_FIRST_SECONDS   = 10
 FORECAST_REFRESH_SECONDS = 1800
 FORECAST_KEEP_HOURS      = 3
@@ -71,8 +72,8 @@ class Weather(ad.ADBase):
             'condition': None,
         }
 
-            # Hourly forecast from the weather entity, off when forecast_hours is 0
-        self.forecast_hours:int = self._read_forecast_hours(self.args.get('forecast_hours', 0))
+            # Hourly forecast from the weather entity (default 6 hours), off when forecast_hours is 0
+        self.forecast_hours:int = self._read_forecast_hours(self.args.get('forecast_hours', FORECAST_DEFAULT_HOURS))
         self.forecast_entries:list = []     # [(datetime, item)] from the last good response, sorted
         self.forecast_fetched = None        # Time of the last good response
         self.forecast:list = []             # Items inside the forecast window, sent in the event
@@ -146,7 +147,7 @@ class Weather(ad.ADBase):
                 self.forecast_handle = self.ADapi.run_every(self._refresh_forecast,
                     f'now+{FORECAST_FIRST_SECONDS}', FORECAST_REFRESH_SECONDS
                 )
-            else:
+            elif 'forecast_hours' in self.args:
                 self.ADapi.log(
                     "forecast_hours is set, but there is no weather entity. The event has no forecast.",
                     level = 'WARNING'
