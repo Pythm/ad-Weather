@@ -78,7 +78,6 @@ class Weather(ad.ADBase):
         self.forecast_fetched = None        # Time of the last good response
         self.forecast:list = []             # Items inside the forecast window, sent in the event
         self.forecast_warned:bool = False
-        self.forecast_keys_logged:bool = False
 
             # Wind unit used in the event: unit of the anemometer if it has one, else km/h
         self.wind_unit:str = DEFAULT_WIND_UNIT
@@ -408,10 +407,6 @@ class Weather(ad.ADBase):
 
         entries = self._parse_forecast(res) if reason is None else []
         if entries:
-            if not self.forecast_keys_logged:
-                self.forecast_keys_logged = True
-                keys = sorted(str(k) for k in res.keys()) if isinstance(res, dict) else res.__class__.__name__
-                self.ADapi.log(f"Forecast response top-level keys: {keys} ###", level = 'INFO')
             self.forecast_entries = entries
             self.forecast_fetched = self.ADapi.datetime(aware=True)
             self.forecast_warned = False
