@@ -12,6 +12,7 @@
 - **Home Assistant or MQTT sensors**: For lux and temperature you can use a combination of HA and MQTT sensors.
 - **Fallback to a weather entity**: Automatically detects a `weather` entity from Home Assistant (for example Met.no) if no explicit `weather` is provided.
 - **Stale‑sensor handling**: A sensor that has not reported for 20 minutes (temp/rain/wind) or 15 minutes (lux) is ignored, and the next source is used.
+- **Weather condition and optional hourly forecast**: The event carries the condition of the weather entity (`sunny`, `cloudy`, ...) and, with `forecast_hours`, the hourly forecast for the next hours, so other apps can plan ahead for sun and temperature.
 - **Namespace flexibility**: Configurable `HASS_namespace` and `MQTT_namespace` for compatibility with custom setups.  
 ---
 
@@ -22,7 +23,7 @@ This app is designed for use with:
 ---
 
 ## 🛠️ Installation  
-> **Not in HACS.** Install by cloning the repository. Other apps (for example [Lightwand](https://github.com/Pythm/ad-Lightwand) and [ClimateCommander](https://github.com/Pythm/ad-ClimateCommander)) are separate repositories that listen to the event; they do not need `dependencies` in the YAML for that.
+> Install by cloning the repository. Other apps (for example [Lightwand](https://github.com/Pythm/ad-Lightwand) and [ClimateCommander](https://github.com/Pythm/ad-ClimateCommander)) are separate repositories that listen to the event; they do not need `dependencies` in the YAML for that.
 
 1. **Clone the repository** into your AppDaemon `apps` directory:
 
@@ -47,6 +48,7 @@ This app is designed for use with:
      OutLuxMQTT_2: zigbee2mqtt/outdoor_hue_lux_2
      rain_sensor: sensor.rain
      anemometer: sensor.wind
+     forecast_hours: 6
      HASS_namespace: default
      MQTT_namespace: mqtt
 ```  
@@ -78,6 +80,7 @@ self.ADapi.listen_event(self.weather_event, 'WEATHER_CHANGE', namespace=self.HAS
 | `anemometer` | string | *None* | Wind speed sensor. Its `unit_of_measurement` sets the wind unit of the event. |
 | `estimate_lux` | bool | `false` | Estimate lux from sun elevation and cloud cover when **no** lux sensor is configured. A rough estimate. |
 | `sun_entity` | string | `sun.sun` | Sun entity used by `estimate_lux`. |
+| `forecast_hours` | int | `6` | Hours of hourly forecast in the event, `0` to `48`. `0` turns the forecast off. Needs a weather entity that supports the hourly forecast type, see [Hourly forecast](#-hourly-forecast-optional). |
 | `HASS_namespace` | string | `"default"` | Home Assistant namespace. |
 | `MQTT_namespace` | string | `"mqtt"` | MQTT namespace. |
 
@@ -97,6 +100,8 @@ Fired on the `HASS_namespace` when the data changed, at most once every 3 minute
 | `wind_unit` | string | Unit of an `anemometer` sensor (`m/s`, `km/h`, `mph`, `kn`, `ft/s`). `km/h` if there is no anemometer. Weather entity wind speed is converted to this unit. |
 | `lux` | float or `None` | Outdoor lux. |
 | `cloud_cover` | int or `None` | Cloud coverage in percent, from the weather entity. |
+| `condition` | string or `None` | State of the weather entity, for example `sunny`, `clear-night`, `partlycloudy`, `cloudy`, `rainy`, `snowy`, `fog`. `None` when the entity is `unknown`/`unavailable` or there is no weather entity. |
+| `forecast` | list | Hourly forecast, see below. An empty list `[]` when `forecast_hours` is `0` or no forecast is known. |
 
 **`None` means the value is not available** (no sensor and no weather entity provides it), it does not mean zero. Apps listening to the event must handle `None`.
 
@@ -104,7 +109,31 @@ Fired on the `HASS_namespace` when the data changed, at most once every 3 minute
 def weather_event(self, event_name, data, kwargs):
     if data.get('temp') is not None:
         ...
+    for hour in data.get('forecast', []):
+        ...
 ```
+
+---
+
+## 🌤️ Hourly forecast (optional)
+
+The hourly forecast is on by default (`forecast_hours: 6`). Set `forecast_hours: 0` to turn it off, or a larger number for a longer forecast. The app reads it from the weather entity with the Home Assistant action `weather.get_forecasts` (type `hourly`) 10 seconds after startup and then every 30 minutes.
+
+- The weather integration must support the **hourly** forecast type. [Met.no](https://www.home-assistant.io/integrations/met/) does. If it does not, a WARNING is logged once and the event has `forecast: []`.
+- If reading the forecast fails, the last forecast is kept for up to 3 hours and then dropped (`forecast: []`).
+- The list holds the hour that contains now up to now + `forecast_hours`, ordered by time, at most 48 items.
+- A new event is only sent when the forecast content changed, so a refresh with the same forecast sends nothing.
+
+Each item in `forecast`:
+
+| Key | Type | Description |
+| --- | ---- | ----------- |
+| `time` | string | Start of the hour, ISO-8601 with offset in the AppDaemon time zone, e.g. `2026-11-22T14:00:00+01:00`. |
+| `temp` | float or `None` | Forecast temperature, in the unit of the weather entity. |
+| `condition` | string or `None` | Forecast condition, same values as `condition`. |
+| `cloud_cover` | int or `None` | Cloud coverage in percent. |
+| `rain` | float or `None` | Precipitation amount if the forecast has it, else `1.0` for a rain or snow condition and `0.0` otherwise. `None` if both are missing. |
+| `wind` | float or `None` | Wind speed in `wind_unit`. |
 
 ---
 
@@ -126,6 +155,16 @@ def weather_event(self, event_name, data, kwargs):
 ## 🔀 Overriding lux per app
 
 [Lightwand](https://github.com/Pythm/ad-Lightwand) rooms and [ClimateCommander](https://github.com/Pythm/ad-ClimateCommander) can have their own outdoor lux sensors, for example for a room on another side of the house. They use those while they report and fall back to the lux from this app after 20 minutes of silence. Configure your main lux sensor here and the other side's sensor in the room.
+
+---
+
+## ⬆️ Upgrading to 0.3.0
+
+Nothing to change in your configuration. What is new:
+
+- The event has two new keys: `condition` (state of the weather entity) and `forecast` (a list, empty when `forecast_hours` is `0`, no weather entity exists or no forecast could be read). All other keys are unchanged.
+- New optional key `forecast_hours` (default `6`, `0` = off) adds the hourly forecast, see [Hourly forecast](#-hourly-forecast-optional).
+- A change of the weather condition now also sends an event.
 
 ---
 
