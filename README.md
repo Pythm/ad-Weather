@@ -4,6 +4,8 @@
 
 > 🤖 **Set up with an AI assistant:** [LLM.md](LLM.md) describes the configuration of this app, and the [LLM guide](https://github.com/Pythm/Pythm_AppdaemonApps/blob/master/LLM_GUIDE.md) finds your own entity ids in Home Assistant. The assistant asks you how each sensor is used.
 
+> ☕ **Free to use, not free to make.** If this app is useful to you, a small [donation](https://github.com/sponsors/Pythm) helps cover the costs and keeps me maintaining and developing it.
+
 ---
 
 ## 🌍 Features  
